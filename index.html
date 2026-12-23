@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jarvis</title>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://accounts.google.com/gsi/client" async></script>
+<style>
+:root{color-scheme:dark;--bg:#04101c;--c:#5ee7ff;--a:#ffb454;--t:#dff6ff;--m:#7fa3b8;--g:rgba(94,231,255,.06);--l:rgba(94,231,255,.22)}
+*{box-sizing:border-box;margin:0}
+body{font:16px/1.5 'Chakra Petch',system-ui,sans-serif;color:var(--t);min-height:100vh;display:flex;
+background:radial-gradient(circle at 70% 0,#0b2b45,transparent 60%),repeating-linear-gradient(0deg,transparent 0 39px,#5ee7ff0a 40px),repeating-linear-gradient(90deg,transparent 0 39px,#5ee7ff0a 40px),var(--bg)}
+nav,.p,li{background:var(--g);border:1px solid var(--l);backdrop-filter:blur(12px)}
+nav{width:200px;padding:20px 12px;display:flex;flex-direction:column;gap:8px}
+h1{color:var(--c);font-size:1.6rem}h2{margin-bottom:12px}
+button,input,select{font:inherit;color:var(--t);background:var(--g);border:1px solid var(--l);border-radius:4px;padding:8px 12px}
+button{cursor:pointer}button:hover,.on{border-color:var(--c);color:var(--c)}
+:focus-visible{outline:2px solid var(--a)}option{background:var(--bg)}
+main{flex:1;padding:24px;min-width:0;max-width:900px}
+section{display:none}section.show{display:block}
+.p{padding:16px;border-radius:10px;margin-bottom:16px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.row input{flex:1;min-width:140px}
+ul{list-style:none;padding:0}li{display:flex;gap:8px;align-items:center;padding:10px;margin-bottom:8px;border-radius:6px}
+li span{flex:1;overflow-wrap:anywhere}.done span{text-decoration:line-through;color:var(--m)}
+.high{border-left:3px solid var(--a)}
+#orb{width:190px;height:190px;margin:16px auto;border-radius:50%;border:2px dashed var(--c);display:grid;place-items:center;animation:spin 24s linear infinite}
+#orb i{width:110px;height:110px;border-radius:50%;border:10px double var(--c);box-shadow:0 0 30px var(--c),inset 0 0 30px var(--c);opacity:.35}
+.listening #orb i{opacity:1;animation:pulse 1.6s infinite}
+.armed #orb i{border-color:var(--a);box-shadow:0 0 40px var(--a)}
+#status{text-align:center;color:var(--m);margin-bottom:12px}.center{justify-content:center}
+@keyframes spin{to{rotate:360deg}}@keyframes pulse{50%{scale:1.12}}
+@media(max-width:640px){body{display:block}nav{width:auto;flex-direction:row;overflow-x:auto;padding:8px}nav h1{display:none}main{padding:12px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<nav><h1>Jarvis</h1>
+<button data-s="home" class="on">Home</button><button data-s="memory">Memory</button><button data-s="tasks">Tasks</button><button data-s="voice">Voice console</button><button data-s="settings">Settings</button></nav>
+<main>
+<p id="msg" class="p" role="status">Connect Google Drive to begin.</p>
+
+<section id="home" class="show">
+<div id="orb"><i></i></div>
+<p id="status">Microphone off</p>
+<div class="row center"><button id="signin">Sign in with Google</button><button id="listen">Start listening</button><button id="ptt">Hold to talk</button><button class="mute">Mute voice</button></div>
+<p class="p" id="stats"></p>
+</section>
+
+<section id="memory">
+<h2>Memory</h2>
+<div class="row"><input id="search" placeholder="Search notes and research"><button id="reload">Reload from Drive</button></div>
+<div class="row"><input id="noteIn" placeholder="New note or research item"><select id="kind"><option value="notes">Note</option><option value="research">Research</option></select><button id="addNote">Save</button></div>
+<h2>Notes</h2><ul id="notes"></ul><h2>Research</h2><ul id="research"></ul>
+</section>
+
+<section id="tasks">
+<h2>Tasks</h2>
+<div class="row"><input id="taskIn" placeholder="New task"><select id="prio"><option>high</option><option selected>medium</option><option>low</option></select><button id="addTask">Add task</button></div>
+<ul id="taskList"></ul>
+</section>
+
+<section id="voice">
+<h2>Voice console</h2>
+<div class="row"><input id="cmd" placeholder="Type a command, e.g. add task call Sam"><button id="run">Run</button></div>
+<p class="p">Say “Jarvis” then: add note…, show notes, search notes…, delete note…, add task… (add “high priority”), show tasks, complete task…, delete task…, remember…</p>
+<ul id="history"></ul>
+</section>
+
+<section id="settings">
+<h2>Settings</h2>
+<div class="p"><label>Speaking speed <input id="rate" type="range" min="0.6" max="1.6" step="0.1"></label></div>
+<div class="row"><button class="mute">Mute voice</button><button id="signout">Sign out</button></div>
+</section>
+</main>
+
+<script>
+// Paste your OAuth Web client ID here
+const CLIENT_ID = 'YOUR_CLIENT_ID.apps.googleusercontent.com';
+const FILE = 'jarvis_data.json';
+const blank = () => ({notes:[],tasks:[],research:[],settings:{muted:false,rate:1},conversations:[]});
+const $ = id => document.getElementById(id);
+let data = blank(), token, fileId, loaded = false, dirty = false, queue = Promise.resolve();
+const say = t => $('msg').textContent = t;
+
+// Google Drive
+async function api(url, opt = {}) {
+  const r = await fetch('https://www.googleapis.com/' + url, {...opt, headers:{Authorization:'Bearer ' + token, ...opt.headers}});
+  if (!r.ok) throw new Error(r.status === 401 ? 'Session expired. Sign in again.' : 'Drive error ' + r.status);
+  return r.json();
+}
+async function loadMemory() {
+  const q = encodeURIComponent(`name='${FILE}' and trashed=false`);
+  const {files} = await api('drive/v3/files?q=' + q);
+  if (files.length) {
+    fileId = files[0].id;
+    data = {...blank(), ...await api(`drive/v3/files/${fileId}?alt=media`)};
+  } else {
+    fileId = (await api('drive/v3/files', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:FILE, mimeType:'application/json'})})).id;
+    await write();
+  }
+  loaded = true; render();
+}
+const write = () => api(`upload/drive/v3/files/${fileId}?uploadType=media`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+function saveMemory() {
+  dirty = true; render(); say('Saving…');
+  return queue = queue.then(write).then(() => { dirty = false; say('Saved to Drive.'); })
+    .catch(e => say('Not saved yet. ' + e.message));
+}
+function signIn() {
+  if (!window.google) return say('Google sign-in is still loading. Try again.');
+  google.accounts.oauth2.initTokenClient({
+    client_id: CLIENT_ID,
+    scope: 'openid profile https://www.googleapis.com/auth/drive.file',
+    callback: async res => {
+      if (res.error) return say('Sign-in failed: ' + res.error);
+      token = res.access_token;
+      try {
+        if (dirty) await saveMemory(); else { await loadMemory(); const u = await api('oauth2/v3/userinfo'); say(`Connected. Welcome, ${u.given_name || u.name}.`); }
+      } catch (e) { say(e.message); }
+    }
+  }).requestAccessToken();
+}
+
+// Actions (each returns Jarvis's reply)
+const need = () => loaded ? '' : 'Please sign in to Google Drive first.';
+function add(list, text, priority = 'medium') {
+  if (need()) return need();
+  if (!text) return 'Tell me what to save.';
+  data[list].push({id:crypto.randomUUID(), text, priority, done:false, created:new Date().toISOString()});
+  saveMemory();
+  return `I have saved your ${{notes:'note', tasks:'task', research:'research item'}[list]}.`;
+}
+const remove = (list, item) => { data[list] = data[list].filter(x => x !== item); saveMemory(); };
+function edit(item) {
+  const t = prompt('Edit', item.text);
+  if (t?.trim()) { item.text = t.trim(); saveMemory(); }
+}
+function change(list, words, action) {
+  if (need()) return need();
+  const hits = words ? data[list].filter(x => x.text.toLowerCase().includes(words.toLowerCase()) && !(action === 'done' && x.done)) : [];
+  if (hits.length !== 1) return hits.length ? 'Several match. Please be more specific.' : 'I could not find that.';
+  if (action === 'done') { hits[0].done = true; saveMemory(); return 'Task completed.'; }
+  remove(list, hits[0]); return 'Deleted.';
+}
+const go = s => document.querySelector(`[data-s=${s}]`).click();
+const read = (items, word) => items.length ? `You have ${items.length} ${word}. ` + items.slice(-5).map(x => x.text).join('. ') : `No ${word} found.`;
+
+function command(raw) {
+  const c = raw.trim().replace(/[.?!]+$/, '');
+  let m, reply;
+  if (m = c.match(/^(?:add|save|at|create|take)(?: a)? (note|task)\b[:,]? ?(.*)/i)) {
+    let text = m[2], p = 'medium';
+    if (m[1].toLowerCase() === 'task') text = text.replace(/,? ?(?:with )?\b(high|medium|low) priority\b/i, (_, x) => { p = x.toLowerCase(); return ''; }).trim();
+    reply = add(m[1].toLowerCase() + 's', text, p);
+  }
+  else if (m = c.match(/^remember (.+)/i)) reply = add('research', m[1]);
+  else if (m = c.match(/^(?:show|read|list)(?: my)? (note|task)s?/i)) {
+    const t = m[1].toLowerCase() === 'task';
+    go(t ? 'tasks' : 'memory'); $('search').value = ''; render();
+    reply = need() || read(t ? data.tasks.filter(x => !x.done) : data.notes, t ? 'open tasks' : 'notes');
+  }
+  else if (m = c.match(/^search(?: notes?)?(?: for)? (.+)/i)) {
+    go('memory'); $('search').value = m[1]; render();
+    reply = need() || read(data.notes.filter(x => x.text.toLowerCase().includes(m[1].toLowerCase())), 'matching notes');
+  }
+  else if (m = c.match(/^(?:complete|finish)(?: task)? (.+)/i)) reply = change('tasks', m[1], 'done');
+  else if (m = c.match(/^delete (note|task) (.+)/i)) reply = change(m[1].toLowerCase() + 's', m[2], 'delete');
+  else reply = 'Sorry, I do not know that command yet.';
+  if (loaded) { data.conversations.push({you:raw, jarvis:reply, at:new Date().toISOString()}); data.conversations = data.conversations.slice(-100); saveMemory(); }
+  else row($('history'), `${raw} / ${reply}`);
+  speak(reply); say(reply);
+}
+
+// Voice
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const rec = SR ? new SR() : null;
+let want = false, speaking = false, running = false, ptt = false, armedUntil = 0;
+function ui() {
+  document.body.classList.toggle('listening', running);
+  document.body.classList.toggle('armed', ptt || Date.now() < armedUntil);
+  $('status').textContent = !rec ? 'Voice input is not supported here. Use Chrome or Edge.' : speaking ? 'Speaking' : ptt ? 'Go ahead' : running ? 'Listening for “Jarvis”' : 'Microphone off';
+  $('listen').textContent = want ? 'Stop listening' : 'Start listening';
+}
+const start = () => { if (rec && !running && !speaking) try { rec.start(); running = true; } catch {} ui(); };
+function speak(text) {
+  if (data.settings.muted) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = data.settings.rate;
+  speaking = true; rec?.abort();
+  u.onend = u.onerror = () => { if (speechSynthesis.speaking) return; speaking = false; if (want) start(); ui(); };
+  speechSynthesis.speak(u); ui();
+}
+if (rec) {
+  rec.continuous = true; rec.lang = 'en-US';
+  rec.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (!e.results[i].isFinal || speaking) continue;
+      const heard = e.results[i][0].transcript.trim();
+      const m = heard.match(/\bjarvis\b[,.]?\s*(.*)/i);
+      const cmd = m ? m[1] : (ptt || Date.now() < armedUntil) ? heard : null;
+      if (cmd === null) continue;
+      ptt = false;
+      if (cmd) { armedUntil = 0; command(cmd); }
+      else { armedUntil = Date.now() + 8000; speak('Yes?'); setTimeout(ui, 8100); }
+      ui();
+    }
+  };
+  rec.onerror = e => { if (['not-allowed','audio-capture','network','service-not-allowed'].includes(e.error)) { want = false; say('Microphone problem: ' + e.error); } };
+  rec.onend = () => { running = false; if (!want) ptt = false; if (want && !speaking) setTimeout(start, 300); ui(); };
+}
+$('listen').onclick = () => { want = !want; want ? start() : rec?.stop(); ui(); };
+$('ptt').onpointerdown = e => { e.target.setPointerCapture(e.pointerId); speechSynthesis.cancel(); speaking = false; ptt = true; start(); };
+$('ptt').onpointerup = $('ptt').onpointercancel = () => { if (!want) rec?.stop(); else setTimeout(() => { ptt = false; ui(); }, 2500); };
+
+// UI
+function row(ul, text, buttons = [], cls = '') {
+  const li = document.createElement('li'), s = document.createElement('span');
+  li.className = cls; s.textContent = text; li.append(s);
+  for (const [label, fn] of buttons) { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; li.append(b); }
+  ul.append(li);
+}
+function render() {
+  const q = $('search').value.toLowerCase();
+  for (const id of ['notes','research','taskList','history']) $(id).replaceChildren();
+  for (const list of ['notes','research'])
+    data[list].filter(x => x.text.toLowerCase().includes(q)).forEach(x => row($(list), x.text, [['Edit', () => edit(x)], ['Delete', () => remove(list, x)]]));
+  const rank = {high:0, medium:1, low:2};
+  [...data.tasks].sort((a,b) => a.done - b.done || rank[a.priority] - rank[b.priority]).forEach(x =>
+    row($('taskList'), `${x.text} (${x.priority})`, [[x.done ? 'Reopen' : 'Complete', () => { x.done = !x.done; saveMemory(); }], ['Delete', () => remove('tasks', x)]], `${x.priority} ${x.done ? 'done' : ''}`));
+  [...data.conversations].reverse().forEach(x => row($('history'), `You: ${x.you} / Jarvis: ${x.jarvis}`));
+  $('stats').textContent = loaded ? `${data.tasks.filter(x => !x.done).length} open tasks, ${data.notes.length} notes, ${data.research.length} research items` : 'Memory not loaded.';
+  document.querySelectorAll('.mute').forEach(b => b.textContent = data.settings.muted ? 'Unmute voice' : 'Mute voice');
+  $('rate').value = data.settings.rate;
+}
+document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('[data-s]').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('show', s.id === b.dataset.s));
+});
+document.querySelectorAll('.mute').forEach(b => b.onclick = () => {
+  data.settings.muted = !data.settings.muted;
+  if (data.settings.muted) { speechSynthesis.cancel(); speaking = false; if (want) start(); }
+  loaded ? saveMemory() : render();
+});
+$('rate').onchange = e => { data.settings.rate = +e.target.value; if (loaded) saveMemory(); };
+const submit = (input, button, fn) => {
+  const f = () => { const v = $(input).value.trim(); if (!v) return; if (fn(v) !== false) $(input).value = ''; };
+  $(button).onclick = f; $(input).onkeydown = e => { if (e.key === 'Enter') f(); };
+};
+const form = (list, v, p) => { say(add(list, v, p)); return loaded; };
+submit('noteIn', 'addNote', v => form($('kind').value, v));
+submit('taskIn', 'addTask', v => form('tasks', v, $('prio').value));
+submit('cmd', 'run', command);
+$('search').oninput = render;
+$('signin').onclick = signIn;
+$('reload').onclick = () => !token ? say(need()) : dirty ? saveMemory() : loadMemory().then(() => say('Reloaded.')).catch(e => say(e.message));
+$('signout').onclick = () => {
+  if (dirty && !confirm('Some changes are not saved. Sign out anyway?')) return;
+  dirty = false;
+  if (token) google.accounts.oauth2.revoke(token, () => location.reload());
+};
+onbeforeunload = e => { if (dirty) e.preventDefault(); };
+render(); ui();
+</script>
+</body>
+</html>
